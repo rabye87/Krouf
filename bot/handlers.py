@@ -65,7 +65,25 @@ def _media(msg):
     return None, None
 
 
-def handle_update(update, state, tg, start_job, now=time.time):
+def _busy(state, chat_id, job_active, now):
+    """True while this chat's last render job is still queued or running (asked to the GPU host when possible)."""
+    busy = state.get(busy_key(chat_id))
+    if busy is None:
+        return False
+    since, job_id = (busy.get("since", 0), busy.get("id")) if isinstance(busy, dict) else (busy, None)
+    if now() - since >= BUSY_TTL:
+        return False
+    if job_id and job_active is not None:
+        try:
+            return bool(job_active(job_id))
+        except Exception:  # cannot tell: do not block the user
+            log.warning("could not read the status of job %s", job_id, exc_info=True)
+            return False
+    return True
+
+
+def handle_update(update, state, tg, start_job, now=time.time, job_active=None):
+    """start_job(job) queues a render and may return its id; job_active(id) says whether it is still running."""
     msg = update.get("message")
     if not msg or msg.get("chat", {}).get("type") != "private":
         return
@@ -125,15 +143,16 @@ def handle_update(update, state, tg, start_job, now=time.time):
     if not source:
         tg.send_message(chat_id, texts.NEED_SOURCE)
         return
-    since = state.get(busy_key(chat_id))
-    if since is not None and now() - since < BUSY_TTL:
+    if _busy(state, chat_id, job_active, now):
         tg.send_message(chat_id, texts.BUSY)
         return
-    state.set(busy_key(chat_id), now())
+    started = now()
+    state.set(busy_key(chat_id), {"since": started, "id": None})
     job = {"chat_id": chat_id, "source": source, "audio": item, "reply_to": msg.get("message_id")}
     tg.send_message(chat_id, texts.WORKING, reply_to=msg.get("message_id"))
     try:
-        start_job(job)
+        job_id = start_job(job)
+        state.set(busy_key(chat_id), {"since": started, "id": job_id})
     except Exception:
         log.exception("could not start the render job")
         state.delete(busy_key(chat_id))

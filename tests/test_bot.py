@@ -256,3 +256,78 @@ def test_owner_survives_on_the_volume(tmp_path):
     assert tg.texts_to(STRANGER) == [texts.PRIVATE] and state2.get("owner") == OWNER
     state2.set(source_key(OWNER), {"x": 1})
     assert state2.get(source_key(OWNER)) == {"x": 1}
+
+
+def test_busy_follows_the_gpu_job_status(bot):
+    tg, store, started, send, clock = bot
+    status = {"active": True}
+
+    def start(job):
+        started.append(job)
+        return f"job-{len(started)}"
+
+    def go(mid):
+        handle_update(msg(OWNER, mid, **VOICE), State(store), tg, start_job=start, now=lambda: clock[0],
+                      job_active=lambda jid: status["active"])
+
+    send(msg(OWNER, 2, **PHOTO))
+    go(3)
+    assert store[busy_key(OWNER)]["id"] == "job-1"
+    go(4)
+    assert len(started) == 1 and tg.texts_to(OWNER)[-1] == texts.BUSY
+    status["active"] = False  # RunPod says the job finished
+    go(5)
+    assert len(started) == 2
+
+    def broken(jid):
+        raise RuntimeError("runpod down")
+
+    handle_update(msg(OWNER, 6, **VOICE), State(store), tg, start_job=start, now=lambda: clock[0], job_active=broken)
+    assert len(started) == 3  # an unknown status never blocks the user
+
+
+def test_runpod_client():
+    from bot.runpod_client import RunPod, RunPodError
+
+    class Resp:
+        def __init__(self, code, body):
+            self.status_code, self.body, self.text = code, body, str(body)
+
+        def json(self):
+            return self.body
+
+    class Session:
+        def __init__(self):
+            self.headers, self.calls = {}, []
+            self.replies = [Resp(200, {"id": "j1", "status": "IN_QUEUE"}), Resp(200, {"status": "IN_PROGRESS"}),
+                            Resp(200, {"status": "COMPLETED", "output": {"ok": 1}}), Resp(401, "bad key")]
+
+        def request(self, method, url, timeout=None, **kw):
+            self.calls.append((method, url, kw.get("json")))
+            return self.replies.pop(0)
+
+    s = Session()
+    rp = RunPod("key", "ep1", session=s)
+    assert rp.start({"a": 1}) == "j1" and s.calls[0] == ("POST", "https://api.runpod.ai/v2/ep1/run", {"input": {"a": 1}})
+    assert s.headers["Authorization"] == "Bearer key"
+    assert rp.active("j1") is True
+    assert rp.wait("j1", every=0)["output"] == {"ok": 1}
+    with pytest.raises(RunPodError):
+        rp.status("j1")
+
+
+def test_worker_handler_runs_a_job(monkeypatch):
+    import importlib
+    import sys
+    import types
+    monkeypatch.setitem(sys.modules, "runpod", types.SimpleNamespace(serverless=types.SimpleNamespace(start=None)))
+    sys.path.insert(0, "runpod")
+    try:
+        h = importlib.import_module("handler")
+    finally:
+        sys.path.remove("runpod")
+    seen = {}
+    monkeypatch.setattr(h, "run_job", lambda job, tg, state, cache: seen.update(job=job, cache=cache) or {"seconds": 1})
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    assert h.handler({"input": _job()}) == {"stats": {"seconds": 1}}
+    assert seen["job"]["chat_id"] == OWNER and seen["cache"] is h.CACHE

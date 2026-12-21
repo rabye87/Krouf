@@ -15,10 +15,10 @@ jobs:
         with:
           python-version: "3.11"
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libegl1 libgles2 libgl1
-      - run: pip install -q pytest requests fastapi httpx modal
+      - run: pip install -q pytest requests fastapi httpx modal runpod==2.5.0
       - run: python -m pytest -q tests
       - name: The server module imports and defines its functions
-        run: python -c "import bot.modal_app as m; assert m.app.name == 'rabye-avatar' and m.Renderer and m.webhook; print('ok')"
+        run: python -c "import bot.modal_app as m; assert m.app.name == 'rabye-avatar' and m.webhook; print('ok')"
 
   smoke-render:
     # The same render code as the GPU server, on the runner's CPU (slow, so only 1 s of the bundled example).
