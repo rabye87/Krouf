@@ -1,0 +1,77 @@
+# Puts the bot online: stores the bot token in Modal, deploys the server, points Telegram at it, then renders a
+# 3-second test video on the GPU (kept as an artifact). Needs three repository secrets (see README).
+name: deploy
+on:
+  push:
+    branches: [main]
+    paths: ["bot/**", ".github/workflows/deploy.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: deploy
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$MODAL_TOKEN_ID" ] || missing="$missing MODAL_TOKEN_ID"
+          [ -n "$MODAL_TOKEN_SECRET" ] || missing="$missing MODAL_TOKEN_SECRET"
+          [ -n "$TELEGRAM_BOT_TOKEN" ] || missing="$missing TELEGRAM_BOT_TOKEN"
+          if [ -n "$missing" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### ⚠️ مازال ناقص:$missing"
+              echo
+              echo "زيدهم من Settings ← Secrets and variables ← Actions ← New repository secret، ومن بعد Actions ← deploy ← Run workflow."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy:
+    needs: check
+    if: needs.check.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -q modal requests
+
+      - name: Store the bot token in Modal
+        run: |
+          set -euo pipefail
+          secret="$(python -m bot.deploy_tools webhook-secret)"
+          echo "::add-mask::$secret"
+          umask 077
+          printf 'TELEGRAM_BOT_TOKEN=%s\nWEBHOOK_SECRET=%s\n' "$TELEGRAM_BOT_TOKEN" "$secret" > "$RUNNER_TEMP/bot.env"
+          modal secret create rabye-telegram --from-dotenv "$RUNNER_TEMP/bot.env" --force
+          rm -f "$RUNNER_TEMP/bot.env"
+
+      - name: Deploy the server (first time ~15 min; it builds the GPU image)
+        run: modal deploy -m bot.modal_app
+
+      - name: Connect the Telegram bot
+        run: python -m bot.deploy_tools connect
+
+      - name: GPU self-test (3 s of the bundled example)
+        run: python -m bot.deploy_tools selftest selftest.mp4
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpu-selftest-video
+          path: selftest.mp4

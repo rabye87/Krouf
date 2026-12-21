@@ -1,0 +1,48 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: pip install -q pytest requests fastapi httpx modal
+      - run: pytest -q tests
+      - name: The server module imports and defines its functions
+        run: python -c "import bot.modal_app as m; assert m.app.name == 'rabye-avatar' and m.Renderer and m.webhook; print('ok')"
+
+  smoke-render:
+    # The same render code as the GPU server, on the runner's CPU (slow, so only 1 s of the bundled example).
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: pip install -q torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -q "ampixa-talkinghead[torch] @ git+https://github.com/Ampixa/talkinghead.git@887c7fc0581cd58ec68ab5f3951722befa861109"
+      - name: Render 1 s on CPU
+        run: |
+          python - <<'EOF'
+          import logging
+          logging.basicConfig(level=logging.INFO)
+          from bot.render import selftest
+          out, stats = selftest("smoke", seconds=1.0)
+          print("SMOKE OK", stats)
+          assert stats["width"] > 0 and stats["seconds"] >= 0.9, stats
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpu-smoke-video
+          path: smoke/selftest.mp4

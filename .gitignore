@@ -1,0 +1,6 @@
+build/
+node_modules/
+.idea/
+__pycache__/
+*.pyc
+.pytest_cache/
