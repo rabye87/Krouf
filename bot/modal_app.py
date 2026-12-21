@@ -2,7 +2,7 @@
 
   webhook   small CPU container: Telegram calls it for every message; it answers fast and queues render jobs.
   Renderer  one T4 GPU container: downloads the photo and voice from Telegram, renders, sends the video back.
-            It starts on the first job and shuts down after `scaledown_window` seconds without work.
+            It starts on the first job and shuts down 30 s after the last one (idle GPU time costs credits).
 
 Deploy:  modal deploy -m bot.modal_app      (the GitHub workflow .github/workflows/deploy.yml does it)
 """
@@ -42,7 +42,7 @@ web_image = (
 )
 
 
-@app.cls(image=gpu_image, gpu="T4", secrets=[telegram_secret], timeout=1800, scaledown_window=60, max_containers=1)
+@app.cls(image=gpu_image, gpu="T4", secrets=[telegram_secret], timeout=1800, scaledown_window=30, max_containers=1)
 class Renderer:
     @modal.enter()
     def load(self):
