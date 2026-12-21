@@ -31,6 +31,7 @@ jobs:
           [ -n "$TELEGRAM_BOT_TOKEN" ] || missing="$missing TELEGRAM_BOT_TOKEN"
           if [ -n "$missing" ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "MISSING:$missing"
             {
               echo "### ⚠️ مازال ناقص:$missing"
               echo
