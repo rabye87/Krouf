@@ -1,0 +1,2 @@
+torch==2.9.1
+ampixa-talkinghead[torch] @ git+https://github.com/Ampixa/talkinghead.git@887c7fc0581cd58ec68ab5f3951722befa861109

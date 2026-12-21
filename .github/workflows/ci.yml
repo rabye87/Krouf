@@ -15,35 +15,43 @@ jobs:
         with:
           python-version: "3.11"
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libegl1 libgles2 libgl1
-      - run: pip install -q pytest requests fastapi httpx modal runpod==2.5.0
+      - run: pip install -q pytest requests fastapi httpx modal
       - run: python -m pytest -q tests
       - name: The server module imports and defines its functions
         run: python -c "import bot.modal_app as m; assert m.app.name == 'rabye-avatar' and m.webhook; print('ok')"
 
   smoke-render:
-    # The same render code as the GPU server, on the runner's CPU (slow, so only 1 s of the bundled example).
+    # The exact Space code (hf_space/app.py) in the Space's Python and torch versions, on the runner's CPU
+    # (slow, so only 1 s of the bundled example).
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.10"
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libegl1 libgles2 libgl1
-      - run: pip install -q torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install -q "ampixa-talkinghead[torch] @ git+https://github.com/Ampixa/talkinghead.git@887c7fc0581cd58ec68ab5f3951722befa861109"
-      - name: Render 1 s on CPU
+      - run: pip install -q torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -q -r hf_space/requirements.txt gradio==6.34.0 spaces
+      - name: Render 1 s through the Space app on CPU
         run: |
-          python - <<'EOF'
-          import logging
+          mkdir -p smoke
+          cd hf_space && ln -sfn ../bot bot && cd ..
+          python - <<'PY'
+          import logging, shutil, subprocess, sys
           logging.basicConfig(level=logging.INFO)
-          from bot.render import selftest
-          out, stats = selftest("smoke", seconds=1.0)
+          sys.path.insert(0, "hf_space")
+          import app  # downloads the weights, builds the Gradio UI (not launched)
+          from bot.render import example_inputs, preview_strip_b64
+          face, speech = example_inputs()
+          subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(speech), "-t", "1", "smoke/clip.wav"], check=True)
+          print("gpu seconds to reserve for 1 s:", app.gpu_seconds(str(face), "smoke/clip.wav"))
+          video, stats = app.generate(str(face), "smoke/clip.wav", "image")
+          shutil.copy(video, "smoke/selftest.mp4")
           print("SMOKE OK", stats)
           assert stats["width"] > 0 and stats["seconds"] >= 0.9, stats
-          from bot.render import preview_strip_b64
-          print("PREVIEW-JPEG-BASE64:" + preview_strip_b64(out))
-          EOF
+          print("PREVIEW-JPEG-BASE64:" + preview_strip_b64("smoke/selftest.mp4"))
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: cpu-smoke-video

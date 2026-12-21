@@ -1,20 +1,17 @@
-# Puts the bot online:
-#   1. builds the GPU worker image (runpod/Dockerfile) and pushes it to ghcr.io (public, free)
-#   2. points the RunPod Serverless endpoint at it (created on the first run)
-#   3. deploys the bot's webhook on Modal (CPU only) and connects the Telegram bot to it
-#   4. renders 3 s of the bundled example on the RunPod GPU and prints a frame strip
-# Needs the repository secrets TELEGRAM_BOT_TOKEN, MODAL (or MODAL_TOKEN_ID + MODAL_TOKEN_SECRET) and RUNPOD_API_KEY.
+# Puts the bot online, all on free tiers (no payment card):
+#   1. the owner's Hugging Face ZeroGPU Space (hf_space/) renders the videos with his free daily GPU quota
+#   2. the bot's webhook + delivery run on Modal (CPU only) and the Telegram bot is pointed at it
+#   3. a 2-second sample is rendered through the Space and a frame strip is printed in the log
+# Needs the repository secrets TELEGRAM_BOT_TOKEN, MODAL (or MODAL_TOKEN_ID + MODAL_TOKEN_SECRET) and HF_TOKEN.
 name: deploy
 on:
   push:
     branches: [main]
-    paths: ["bot/**", "runpod/**", ".github/workflows/deploy.yml"]
+    paths: ["bot/**", "hf_space/**", ".github/workflows/deploy.yml"]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency: deploy
-env:
-  IMAGE: ghcr.io/rabye87/krouf-worker
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -27,7 +24,7 @@ jobs:
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
           MODAL_LINE: ${{ secrets.MODAL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           # the two Modal values may also come as one secret MODAL holding the whole "modal token set ..." line
           [ -n "$MODAL_TOKEN_ID" ] || MODAL_TOKEN_ID="$(printf '%s' "$MODAL_LINE" | grep -oE 'ak-[A-Za-z0-9]+' | head -1 || true)"
@@ -36,7 +33,7 @@ jobs:
           [ -n "$MODAL_TOKEN_ID" ] || missing="$missing MODAL_TOKEN_ID(ak-...)"
           [ -n "$MODAL_TOKEN_SECRET" ] || missing="$missing MODAL_TOKEN_SECRET(as-...)"
           [ -n "$TELEGRAM_BOT_TOKEN" ] || missing="$missing TELEGRAM_BOT_TOKEN"
-          [ -n "$RUNPOD_API_KEY" ] || missing="$missing RUNPOD_API_KEY"
+          [ -n "$HF_TOKEN" ] || missing="$missing HF_TOKEN"
           if [ -n "$missing" ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "MISSING:$missing"
@@ -49,50 +46,8 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
-  image:  # needs no secret of ours, so it is built even before the keys are added
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Free disk space (the CUDA image is large)
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push the GPU worker (first time ~20 min)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: runpod/Dockerfile
-          push: true
-          tags: ${{ env.IMAGE }}:${{ github.sha }},${{ env.IMAGE }}:latest
-          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: The image must be public so RunPod can pull it
-        run: |
-          token="$(curl -fsS "https://ghcr.io/token?scope=repository:rabye87/krouf-worker:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
-          code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
-                  -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.v2+json" \
-                  "https://ghcr.io/v2/rabye87/krouf-worker/manifests/${GITHUB_SHA}")"
-          echo "anonymous pull: HTTP $code"
-          if [ "$code" != "200" ]; then
-            {
-              echo "### ⚠️ الـ image مازالت Private"
-              echo
-              echo "افتح https://github.com/users/rabye87/packages/container/krouf-worker/settings ← Change visibility ← Public، ومن بعد Actions ← deploy ← Run workflow."
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-
   deploy:
-    needs: [check, image]
+    needs: check
     if: needs.check.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 75
@@ -100,7 +55,7 @@ jobs:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
     steps:
       - name: Read the Modal token
         env:
@@ -116,22 +71,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -q modal requests python-dotenv runpod==2.5.0
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: pip install -q modal requests python-dotenv "gradio_client==2.7.2" "huggingface_hub==2.8.0"
 
-      - name: RunPod GPU endpoint
-        id: runpod
-        run: python -m bot.deploy_tools runpod "$IMAGE:$GITHUB_SHA"
+      - name: Hugging Face ZeroGPU Space (first build ~10-20 min)
+        id: space
+        run: python -m bot.deploy_tools space
 
       - name: Store the bot's keys in Modal
         env:
-          RUNPOD_ENDPOINT_ID: ${{ steps.runpod.outputs.endpoint_id }}
+          SPACE_ID: ${{ steps.space.outputs.space_id }}
         run: |
           set -euo pipefail
           secret="$(python -m bot.deploy_tools webhook-secret)"
           echo "::add-mask::$secret"
           umask 077
-          printf 'TELEGRAM_BOT_TOKEN=%s\nWEBHOOK_SECRET=%s\nRUNPOD_API_KEY=%s\nRUNPOD_ENDPOINT_ID=%s\n' \
-            "$TELEGRAM_BOT_TOKEN" "$secret" "$RUNPOD_API_KEY" "$RUNPOD_ENDPOINT_ID" > "$RUNNER_TEMP/bot.env"
+          printf 'TELEGRAM_BOT_TOKEN=%s\nWEBHOOK_SECRET=%s\nHF_TOKEN=%s\nSPACE_ID=%s\n' \
+            "$TELEGRAM_BOT_TOKEN" "$secret" "$HF_TOKEN" "$SPACE_ID" > "$RUNNER_TEMP/bot.env"
           modal secret create rabye-telegram --from-dotenv "$RUNNER_TEMP/bot.env" --force
           rm -f "$RUNNER_TEMP/bot.env"
 
@@ -141,14 +97,14 @@ jobs:
       - name: Connect the Telegram bot
         run: python -m bot.deploy_tools connect
 
-      - name: GPU self-test on RunPod (3 s of the bundled example)
+      - name: Self-test through the Space (2 s sample, ~30 s of the daily GPU quota)
         env:
-          RUNPOD_ENDPOINT_ID: ${{ steps.runpod.outputs.endpoint_id }}
+          SPACE_ID: ${{ steps.space.outputs.space_id }}
         run: python -m bot.deploy_tools selftest
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: gpu-selftest-frames
+          name: selftest-frames
           path: selftest.jpg
           if-no-files-found: ignore

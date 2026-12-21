@@ -286,48 +286,58 @@ def test_busy_follows_the_gpu_job_status(bot):
     assert len(started) == 3  # an unknown status never blocks the user
 
 
-def test_runpod_client():
-    from bot.runpod_client import RunPod, RunPodError
+def test_space_errors_become_friendly_messages():
+    from bot.space_client import GpuBusyError, QuotaError, _classify
+    assert isinstance(_classify("NO_FACE: no usable frontal face"), render.NoFaceError)
+    too = _classify("TOO_LONG: 300")
+    assert isinstance(too, render.TooLongError) and too.seconds == 300
+    assert isinstance(_classify("BAD_INPUT: cannot decode"), render.BadInputError)
+    assert isinstance(_classify("You have exceeded your free GPU quota (60s requested vs. 12s left)."), QuotaError)
+    assert isinstance(_classify("No GPU was available after 60s"), GpuBusyError)
+    assert _classify("something else") is None
 
-    class Resp:
-        def __init__(self, code, body):
-            self.status_code, self.body, self.text = code, body, str(body)
+    for error, reply in ((QuotaError("q"), texts.QUOTA), (GpuBusyError("b"), texts.GPU_BUSY)):
+        tg, store = FakeTelegram(), {busy_key(OWNER): 1.0}
 
-        def json(self):
-            return self.body
+        def boom(*a, _e=error, **k):
+            raise _e
 
-    class Session:
-        def __init__(self):
-            self.headers, self.calls = {}, []
-            self.replies = [Resp(200, {"id": "j1", "status": "IN_QUEUE"}), Resp(200, {"status": "IN_PROGRESS"}),
-                            Resp(200, {"status": "COMPLETED", "output": {"ok": 1}}), Resp(401, "bad key")]
-
-        def request(self, method, url, timeout=None, **kw):
-            self.calls.append((method, url, kw.get("json")))
-            return self.replies.pop(0)
-
-    s = Session()
-    rp = RunPod("key", "ep1", session=s)
-    assert rp.start({"a": 1}) == "j1" and s.calls[0] == ("POST", "https://api.runpod.ai/v2/ep1/run", {"input": {"a": 1}})
-    assert s.headers["Authorization"] == "Bearer key"
-    assert rp.active("j1") is True
-    assert rp.wait("j1", every=0)["output"] == {"ok": 1}
-    with pytest.raises(RunPodError):
-        rp.status("j1")
+        jobs.run_job(_job(), tg, State(store), render_fn=boom)
+        assert tg.texts_to(OWNER) == [reply] and busy_key(OWNER) not in store
 
 
-def test_worker_handler_runs_a_job(monkeypatch):
-    import importlib
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_space_renderer_calls_generate(tmp_path, monkeypatch):
     import sys
     import types
-    monkeypatch.setitem(sys.modules, "runpod", types.SimpleNamespace(serverless=types.SimpleNamespace(start=None)))
-    sys.path.insert(0, "runpod")
-    try:
-        h = importlib.import_module("handler")
-    finally:
-        sys.path.remove("runpod")
-    seen = {}
-    monkeypatch.setattr(h, "run_job", lambda job, tg, state, cache: seen.update(job=job, cache=cache) or {"seconds": 1})
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
-    assert h.handler({"input": _job()}) == {"stats": {"seconds": 1}}
-    assert seen["job"]["chat_id"] == OWNER and seen["cache"] is h.CACHE
+
+    from bot.space_client import SpaceRenderer
+    clip = tmp_path / "result.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2",
+                    "-pix_fmt", "yuv420p", str(clip)], check=True)
+    calls = {}
+
+    class FakeClient:
+        def __init__(self, src, token=None, verbose=True, download_files=None):
+            calls["init"] = (src, token)
+
+        def predict(self, *args, api_name=None):
+            calls["predict"] = (args, api_name)
+            return {"video": str(clip), "subtitles": None}, {"seconds": 2.0, "backend": "torch-cuda"}
+
+    fake = types.ModuleType("gradio_client")
+    fake.Client, fake.handle_file = FakeClient, lambda p: ("file", p)
+    monkeypatch.setitem(sys.modules, "gradio_client", fake)
+    sr = SpaceRenderer("rabye87/krouf-avatar", "hf_x")
+    monkeypatch.setattr(sr, "ensure_running", lambda: None)
+    out = tmp_path / "out.mp4"
+    stats = sr(tmp_path / "face", "image", tmp_path / "voice", out, tmp_path)
+    assert calls["init"] == ("rabye87/krouf-avatar", "hf_x") and calls["predict"][1] == "/generate"
+    assert calls["predict"][0][2] == "image" and out.exists() and stats["width"] == 320 and stats["seconds"] == 2.0
+
+    def quota(*a, **k):
+        raise RuntimeError("ZeroGPU quota exceeded: You have exceeded your free GPU quota")
+    FakeClient.predict = quota
+    from bot.space_client import QuotaError
+    with pytest.raises(QuotaError):
+        sr(tmp_path / "face", "image", tmp_path / "voice", out, tmp_path)
