@@ -65,7 +65,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -q modal requests
+      - run: pip install -q modal requests python-dotenv
 
       - name: Store the bot token in Modal
         run: |
