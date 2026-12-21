@@ -19,11 +19,15 @@ jobs:
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          MODAL_LINE: ${{ secrets.MODAL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         run: |
+          # the two Modal values may also come as one secret MODAL holding the whole "modal token set ..." line
+          [ -n "$MODAL_TOKEN_ID" ] || MODAL_TOKEN_ID="$(printf '%s' "$MODAL_LINE" | grep -oE 'ak-[A-Za-z0-9]+' | head -1 || true)"
+          [ -n "$MODAL_TOKEN_SECRET" ] || MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_LINE" | grep -oE 'as-[A-Za-z0-9]+' | head -1 || true)"
           missing=""
-          [ -n "$MODAL_TOKEN_ID" ] || missing="$missing MODAL_TOKEN_ID"
-          [ -n "$MODAL_TOKEN_SECRET" ] || missing="$missing MODAL_TOKEN_SECRET"
+          [ -n "$MODAL_TOKEN_ID" ] || missing="$missing MODAL_TOKEN_ID(ak-...)"
+          [ -n "$MODAL_TOKEN_SECRET" ] || missing="$missing MODAL_TOKEN_SECRET(as-...)"
           [ -n "$TELEGRAM_BOT_TOKEN" ] || missing="$missing TELEGRAM_BOT_TOKEN"
           if [ -n "$missing" ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
@@ -46,6 +50,16 @@ jobs:
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
     steps:
+      - name: Read the Modal token
+        env:
+          MODAL_LINE: ${{ secrets.MODAL }}
+        run: |
+          if [ -z "$MODAL_TOKEN_ID" ]; then
+            v="$(printf '%s' "$MODAL_LINE" | grep -oE 'ak-[A-Za-z0-9]+' | head -1)"; echo "::add-mask::$v"; echo "MODAL_TOKEN_ID=$v" >> "$GITHUB_ENV"
+          fi
+          if [ -z "$MODAL_TOKEN_SECRET" ]; then
+            v="$(printf '%s' "$MODAL_LINE" | grep -oE 'as-[A-Za-z0-9]+' | head -1)"; echo "::add-mask::$v"; echo "MODAL_TOKEN_SECRET=$v" >> "$GITHUB_ENV"
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
