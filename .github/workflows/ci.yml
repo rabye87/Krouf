@@ -14,9 +14,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libegl1 libgles2 libgl1
       - run: pip install -q pytest requests fastapi httpx modal
-      - run: pytest -q tests
+      - run: python -m pytest -q tests
       - name: The server module imports and defines its functions
         run: python -c "import bot.modal_app as m; assert m.app.name == 'rabye-avatar' and m.Renderer and m.webhook; print('ok')"
 
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libegl1 libgles2 libgl1
       - run: pip install -q torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -q "ampixa-talkinghead[torch] @ git+https://github.com/Ampixa/talkinghead.git@887c7fc0581cd58ec68ab5f3951722befa861109"
       - name: Render 1 s on CPU

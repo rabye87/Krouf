@@ -26,7 +26,7 @@ OWNER_FILE = "/data/owner.txt"
 
 gpu_image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("git", "ffmpeg", "libgl1", "libglib2.0-0")
+    .apt_install("git", "ffmpeg", "libgl1", "libegl1", "libgles2", "libglib2.0-0")  # MediaPipe needs EGL/GLES
     .pip_install("torch==2.5.1", index_url="https://download.pytorch.org/whl/cu121")
     .pip_install(f"ampixa-talkinghead[torch] @ {AMPIXA}", "requests")
     .add_local_file(Path(__file__).with_name("warmup.py"), "/opt/warmup.py", copy=True)
