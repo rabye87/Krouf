@@ -48,6 +48,8 @@ def selftest(out):
     with open(out, "wb") as f:
         f.write(res["mp4"])
     print(f"GPU self-test: {res['stats']} (round trip incl. cold start {time.time() - t0:.0f} s) -> {out}")
+    from bot.render import preview_strip_b64
+    print("PREVIEW-JPEG-BASE64:" + preview_strip_b64(out))
 
 
 if __name__ == "__main__":

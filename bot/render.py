@@ -184,3 +184,16 @@ def selftest(workdir, seconds=2.0, renderer=RENDERER):
     stats = render(face, "image", clip, out, workdir, renderer=renderer)
     log.info("selftest: %s", stats)
     return out, stats
+
+
+def preview_strip_b64(mp4, frames=3, height=360):
+    """Base64 JPEG of a few frames side by side, printed in CI logs so a render can be checked without the artifact."""
+    import base64
+    import tempfile
+    n = max(1, int(round(probe(mp4)["duration"] * 25)))
+    picks = "+".join(f"eq(n\\,{int(i * (n - 1) / max(frames - 1, 1))})" for i in range(frames))
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "strip.jpg"
+        ffmpeg("-i", mp4, "-vf", f"select='{picks}',scale=-2:{height},tile={frames}x1", "-frames:v", 1,
+               "-fps_mode", "vfr", "-q:v", 5, out)
+        return base64.b64encode(out.read_bytes()).decode()

@@ -41,6 +41,8 @@ jobs:
           out, stats = selftest("smoke", seconds=1.0)
           print("SMOKE OK", stats)
           assert stats["width"] > 0 and stats["seconds"] >= 0.9, stats
+          from bot.render import preview_strip_b64
+          print("PREVIEW-JPEG-BASE64:" + preview_strip_b64(out))
           EOF
       - uses: actions/upload-artifact@v4
         with:
